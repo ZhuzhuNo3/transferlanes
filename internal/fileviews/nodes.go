@@ -129,21 +129,33 @@ func (node *directoryNode) Readdir(context.Context) (goFuseFS.DirStream, syscall
 func (node *directoryNode) Getattr(_ context.Context, _ goFuseFS.FileHandle,
 	out *fuse.AttrOut,
 ) syscall.Errno {
-	metadata, err := node.access.DirectoryMetadata(node.entry.backing)
-	if err != nil {
-		return goFuseFS.ToErrno(err)
+	if errno := node.fillAttr(&out.Attr); errno != 0 {
+		return errno
 	}
-	fillMetadata(&out.Attr, metadata)
 	out.SetTimeout(0)
 	return 0
 }
 
-func (node *directoryNode) fillEntry(out *fuse.EntryOut) syscall.Errno {
+func (node *directoryNode) fillAttr(out *fuse.Attr) syscall.Errno {
+	if stamp := node.entry.virtualTime; !stamp.IsZero() {
+		out.Mode = syscall.S_IFDIR | 0755
+		out.Nlink = 1
+		out.Mtime = uint64(stamp.Unix())
+		out.Mtimensec = uint32(stamp.Nanosecond())
+		return 0
+	}
 	metadata, err := node.access.DirectoryMetadata(node.entry.backing)
 	if err != nil {
 		return goFuseFS.ToErrno(err)
 	}
-	fillMetadata(&out.Attr, metadata)
+	fillMetadata(out, metadata)
+	return 0
+}
+
+func (node *directoryNode) fillEntry(out *fuse.EntryOut) syscall.Errno {
+	if errno := node.fillAttr(&out.Attr); errno != 0 {
+		return errno
+	}
 	out.SetAttrTimeout(0)
 	out.SetEntryTimeout(time.Hour)
 	return 0

@@ -444,3 +444,64 @@ func transferForPath(t *testing.T, allocation sourcefiles.TransferAllocation,
 func descriptorPath(lease *ViewLease) string {
 	return filepath.Join("/proc/self/fd", fmt.Sprintf("%d", lease.Descriptor()))
 }
+
+func TestRootIntegrationManifest(t *testing.T) {
+	requireRootIntegration(t)
+	path := createRootIntegrationSource(t)
+	list := filepath.Join(t.TempDir(), "list")
+	if err := os.WriteFile(list, []byte("nested\tnew/merged\nempty\tnew/merged\nnested/inside.txt\tcopy\noutside-alias\t.\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := sourcefiles.OpenSourceRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	snapshot, err := source.ScanManifest(t.Context(), true, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocation := allocateRootIntegration(t, snapshot)
+	runs, _, err := rundirectory.CreatePrivateAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runs.ClosePrivateAuthority(context.Background())
+	id, _ := runid.New()
+	live, err := runs.Create(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	set, err := New().Open(t.Context(), live, allocation, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer set.Close(context.Background())
+	views := openRootIntegrationViews(t, set, allocation)
+	for _, view := range views {
+		defer view.Close()
+	}
+	assertLogicalViews(t, views, allocation)
+	if snapshot.FileCount() != 3 {
+		t.Fatal(snapshot.FileCount())
+	}
+	var total uint64
+	for number := range views {
+		size, _ := allocation.TotalBytes(number)
+		total += size
+	}
+	if total != 19 {
+		t.Fatal(total)
+	}
+	for name, want := range map[string]string{"new/merged/inside.txt": "inside", "copy": "inside", "outside.txt": "outside"} {
+		base := descriptorPath(views[transferForPath(t, allocation, name)])
+		data, err := os.ReadFile(filepath.Join(base, name))
+		if err != nil || string(data) != want {
+			t.Fatal(name, string(data), err)
+		}
+		if err := os.Mkdir(filepath.Join(base, "unexpected"), 0700); !errors.Is(err, syscall.EROFS) {
+			t.Fatal(err)
+		}
+	}
+}

@@ -3,19 +3,21 @@ package fileviews
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ZhuzhuNo3/transferlanes/internal/sourcefiles"
 	"github.com/ZhuzhuNo3/transferlanes/internal/transfernumber"
 )
 
 type viewEntry struct {
-	name       string
-	kind       sourcefiles.EntryKind
-	backing    sourcefiles.BackingReference
-	children   []*viewEntry
-	fileOwner  transfernumber.Number
-	emptyOwner transfernumber.Number
-	members    uint64
+	virtualTime time.Time
+	name        string
+	kind        sourcefiles.EntryKind
+	backing     sourcefiles.BackingReference
+	children    []*viewEntry
+	fileOwner   transfernumber.Number
+	emptyOwner  transfernumber.Number
+	members     uint64
 }
 
 type viewTree struct {
@@ -43,7 +45,7 @@ func buildViewDirectory(directory sourcefiles.SourceDirectory,
 	allocation sourcefiles.TransferAllocation,
 ) (*viewEntry, error) {
 	node := &viewEntry{name: entryName(directory.RelativePath()), kind: sourcefiles.DirectoryEntry,
-		backing: directory.Backing()}
+		backing: directory.Backing(), virtualTime: directory.VirtualTime()}
 	if directory.RelativePath() != "" && directory.Empty() {
 		owner, exists := allocation.OwnerOf(directory.RelativePath())
 		if !exists || owner.Value() == 0 {
