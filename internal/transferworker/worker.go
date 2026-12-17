@@ -39,6 +39,14 @@ func Run(ctx context.Context, wire *runsupervisor.RunSupervisor) (final runsuper
 }
 
 func transferRequest(request transferstart.Request, environment []string) (transfer.Request, error) {
+	intent, err := networkRequest(request, environment)
+	if err != nil {
+		return transfer.Request{}, err
+	}
+	return intent.WithFilesFrom(request.FilesFrom()), nil
+}
+
+func networkRequest(request transferstart.Request, environment []string) (transfer.Request, error) {
 	resolver := namespaceresolvers.DefaultIntent()
 	if len(request.DNS()) != 0 {
 		var err error
@@ -47,26 +55,35 @@ func transferRequest(request transferstart.Request, environment []string) (trans
 			return transfer.Request{}, err
 		}
 	}
-	terminal, pty := request.CommandIO().PTYSize()
 	if request.AutomaticWeight() {
-		wireNetworks := request.AutomaticNetworks()
-		selected := make([]transfer.AutomaticNetworkSelection, len(wireNetworks))
-		for index, localIP := range wireNetworks {
-			number, _ := transfernumber.New(index + 1)
-			selection, err := transfer.NewAutomaticNetworkSelection(number, localIP)
-			if err != nil {
-				return transfer.Request{}, err
-			}
-			selected[index] = selection
-		}
-		settings := request.ThroughputSettings()
-		if !pty {
-			return transfer.NewPlainAutomaticRequest(request.SourceLabel(), selected, request.ChildArgv(),
-				environment, resolver, settings, request.FollowSymlinks())
-		}
-		return transfer.NewAutomaticRequest(request.SourceLabel(), selected, request.ChildArgv(),
-			environment, resolver, terminal, settings, request.FollowSymlinks())
+		return automaticRequest(request, environment, resolver)
 	}
+	return manualRequest(request, environment, resolver)
+}
+
+func automaticRequest(request transferstart.Request, environment []string, resolver namespaceresolvers.Intent) (transfer.Request, error) {
+	terminal, pty := request.CommandIO().PTYSize()
+	wireNetworks := request.AutomaticNetworks()
+	selected := make([]transfer.AutomaticNetworkSelection, len(wireNetworks))
+	for index, localIP := range wireNetworks {
+		number, _ := transfernumber.New(index + 1)
+		selection, err := transfer.NewAutomaticNetworkSelection(number, localIP)
+		if err != nil {
+			return transfer.Request{}, err
+		}
+		selected[index] = selection
+	}
+	settings := request.ThroughputSettings()
+	if !pty {
+		return transfer.NewPlainAutomaticRequest(request.SourceLabel(), selected, request.ChildArgv(),
+			environment, resolver, settings, request.FollowSymlinks())
+	}
+	return transfer.NewAutomaticRequest(request.SourceLabel(), selected, request.ChildArgv(),
+		environment, resolver, terminal, settings, request.FollowSymlinks())
+}
+
+func manualRequest(request transferstart.Request, environment []string, resolver namespaceresolvers.Intent) (transfer.Request, error) {
+	terminal, pty := request.CommandIO().PTYSize()
 	wireNetworks := request.ManualNetworks()
 	selected := make([]transfer.ManualNetworkSelection, len(wireNetworks))
 	for index, network := range wireNetworks {

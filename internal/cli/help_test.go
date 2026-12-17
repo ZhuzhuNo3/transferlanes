@@ -44,7 +44,7 @@ func TestHelpPagesDescribePublicUsage(t *testing.T) {
 			viewArg:  true,
 			sections: []string{"Source:", "Networks:", "Command:", "Display and logs:", "Options:"},
 			options: []string{
-				"--source <directory>", "--follow-symlinks", "--network <IPv4>[@weight]",
+				"--source <directory>", "--files-from <file>", "--follow-symlinks", "--network <IPv4>[@weight]",
 				"--auto-weight", "--measure-url <URL>", "--measure-duration <time>",
 				"--dns <IP>", "--no-tui", "--mouse", "--log-dir <directory>",
 			},

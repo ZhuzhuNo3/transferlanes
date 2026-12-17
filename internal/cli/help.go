@@ -108,13 +108,21 @@ Source:
       Required normalized absolute source other than /. The final path
       component must be a real directory, not a symlink; ancestor components
       may be symlinks.
+  --files-from <file>
+      Select only listed files and directory trees. Resolve the list from
+      the caller's working directory. Each line is a source-relative path
+      optionally followed by a tab and its complete view-relative path.
+      Use . for either root (directories only). No globs or comments.
+      Directories merge. File conflicts fail before network setup.
   --follow-symlinks
       Expand source symlinks under their logical names, including targets
       outside the source root. Broken, cyclic, or unreadable targets fail
       before commands. Source symlinks are omitted by default.
 
-Regular files and empty directories are transferred. Special files are
-omitted. Transfer views contain ordinary files and directories, not symlinks.
+Regular files and empty directories are transferred. Recursive scans skip
+special files. Explicitly listing a special file or traversing a symlink
+without --follow-symlinks fails.
+Transfer views contain ordinary files and directories, not symlinks.
 
 Networks:
   --network <IPv4>[@weight]

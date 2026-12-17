@@ -237,7 +237,13 @@ func (transfer *TransferDirectory) readOnlyFacts(ctx context.Context,
 		egressDone <- egressOutcome{egresses: egresses, err: err}
 	}()
 	go func() {
-		snapshot, err := source.Scan(ctx, request.followSymlinks)
+		var snapshot sourcefiles.SourceSnapshot
+		var err error
+		if request.filesFrom == "" {
+			snapshot, err = source.Scan(ctx, request.followSymlinks)
+		} else {
+			snapshot, err = source.ScanManifest(ctx, request.followSymlinks, request.filesFrom)
+		}
 		sourceDone <- sourceOutcome{snapshot: snapshot, err: err}
 	}()
 	egressResult, sourceResult := <-egressDone, <-sourceDone

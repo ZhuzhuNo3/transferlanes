@@ -15,6 +15,7 @@ import (
 	"github.com/ZhuzhuNo3/transferlanes/internal/runsupervisor"
 	"github.com/ZhuzhuNo3/transferlanes/internal/throughput"
 	"github.com/ZhuzhuNo3/transferlanes/internal/transfernumber"
+	"github.com/ZhuzhuNo3/transferlanes/internal/transferstart"
 )
 
 type preparationSource struct {
@@ -477,5 +478,27 @@ func signalSelf(t *testing.T, signal os.Signal) {
 	}
 	if err := process.Signal(signal); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFilesFromStartCapacity(t *testing.T) {
+	for _, path := range []string{"", " file list "} {
+		request := preparationRequest(t).WithFilesFrom(path)
+		start, err := NewStartRequest(request, transferstart.Pipes())
+		if err != nil || start.FilesFrom() != path {
+			t.Fatal(start.FilesFrom(), err)
+		}
+		base, err := transferstart.EncodedSize(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, delta := range []int{-1, 0, 1} {
+			size := runsupervisor.StartRequestCapacity() + delta
+			request.childArgv = []string{"copy", "{}", strings.Repeat("x", size-base-2)}
+			err := CheckStartRequestCapacity(request)
+			if (err == nil) != (delta <= 0) {
+				t.Fatalf("path %q, size %d: %v", path, size, err)
+			}
+		}
 	}
 }

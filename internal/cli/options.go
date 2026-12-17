@@ -59,6 +59,7 @@ type listOptions struct {
 }
 
 type runOptions struct {
+	filesFrom      string
 	source         string
 	sourceSet      bool
 	networks       []string

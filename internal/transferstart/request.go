@@ -67,6 +67,7 @@ func (network ManualNetwork) Weight() uint64      { return network.weight }
 
 // Request is the immutable parent-to-worker transfer start value.
 type Request struct {
+	filesFrom      string
 	sourceLabel    string
 	manual         []ManualNetwork
 	automatic      []netip.Addr
@@ -102,47 +103,80 @@ func NewAutomaticRequest(sourceLabel string, networks []netip.Addr, settings thr
 }
 
 func (request Request) validate() error {
-	if !validText(request.sourceLabel, true) || !filepath.IsAbs(request.sourceLabel) ||
-		filepath.Clean(request.sourceLabel) != request.sourceLabel || request.sourceLabel == "/" ||
-		!request.commandIO.valid() || (len(request.manual) == 0) == (len(request.automatic) == 0) ||
-		len(request.dns) > maximumDNSResolvers || len(request.childArgv) == 0 ||
-		len(request.childArgv) > int(^uint16(0)) {
+	if !validText(request.filesFrom, false) {
+		return invalidField("files-from", nil)
+	}
+	if !request.validShape() {
 		return errors.New("transfer start request shape is invalid")
 	}
-	seen := make(map[netip.Addr]struct{}, len(request.manual)+len(request.automatic))
-	if len(request.manual) != 0 {
-		if len(request.manual) > transfernumber.Maximum || request.settings.Valid() {
-			return errors.New("transfer start manual mode is invalid")
-		}
-		for _, network := range request.manual {
-			if !network.localIP.Is4() || network.weight == 0 {
-				return errors.New("transfer start manual network is invalid")
-			}
-			if _, duplicate := seen[network.localIP]; duplicate {
-				return errors.New("transfer start repeats a source address")
-			}
-			seen[network.localIP] = struct{}{}
-		}
-	} else {
-		if len(request.automatic) < 2 || len(request.automatic) > transfernumber.Maximum ||
-			!request.settings.Valid() {
-			return errors.New("transfer start automatic mode is invalid")
-		}
-		for _, localIP := range request.automatic {
-			if !localIP.Is4() {
-				return errors.New("transfer start automatic network is invalid")
-			}
-			if _, duplicate := seen[localIP]; duplicate {
-				return errors.New("transfer start repeats a source address")
-			}
-			seen[localIP] = struct{}{}
-		}
+	if err := request.validateNetworks(); err != nil {
+		return err
 	}
+	if err := request.validateDNS(); err != nil {
+		return err
+	}
+	return request.validateArgv()
+}
+
+func (request Request) validShape() bool {
+	return validSourceLabel(request.sourceLabel) &&
+		request.commandIO.valid() && (len(request.manual) == 0) != (len(request.automatic) == 0) &&
+		len(request.dns) <= maximumDNSResolvers && len(request.childArgv) > 0 && len(request.childArgv) <= int(^uint16(0))
+}
+
+func validSourceLabel(path string) bool {
+	return validText(path, true) && filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/"
+}
+
+func (request Request) validateNetworks() error {
+	if request.AutomaticWeight() {
+		return request.validateAutomatic()
+	}
+	seen := make(map[netip.Addr]struct{}, len(request.manual))
+	if len(request.manual) > transfernumber.Maximum || request.settings.Valid() {
+		return errors.New("transfer start manual mode is invalid")
+	}
+	for _, network := range request.manual {
+		if !network.localIP.Is4() || network.weight == 0 {
+			return errors.New("transfer start manual network is invalid")
+		}
+		if _, duplicate := seen[network.localIP]; duplicate {
+			return errors.New("transfer start repeats a source address")
+		}
+		seen[network.localIP] = struct{}{}
+	}
+	return nil
+}
+
+func (request Request) validateAutomatic() error {
+	seen := make(map[netip.Addr]struct{}, len(request.automatic))
+
+	if len(request.automatic) < 2 || len(request.automatic) > transfernumber.Maximum ||
+		!request.settings.Valid() {
+		return errors.New("transfer start automatic mode is invalid")
+	}
+	for _, localIP := range request.automatic {
+		if !localIP.Is4() {
+			return errors.New("transfer start automatic network is invalid")
+		}
+		if _, duplicate := seen[localIP]; duplicate {
+			return errors.New("transfer start repeats a source address")
+		}
+		seen[localIP] = struct{}{}
+	}
+	return nil
+}
+
+func (request Request) validateDNS() error {
 	for _, resolver := range request.dns {
 		if !resolver.IsValid() || resolver.IsUnspecified() || resolver.IsLoopback() || resolver.IsMulticast() {
 			return errors.New("transfer start DNS is invalid")
 		}
 	}
+	return nil
+}
+
+func (request Request) validateArgv() error {
 	placeholders := 0
 	for _, argument := range request.childArgv {
 		if !validText(argument, false) {
@@ -191,3 +225,10 @@ func invalidField(name string, err error) error {
 	}
 	return fmt.Errorf("transfer start %s is invalid: %w", name, err)
 }
+
+// WithFilesFrom returns a copy with the optional source manifest path.
+func (request Request) WithFilesFrom(path string) Request {
+	request.filesFrom = path
+	return request
+}
+func (request Request) FilesFrom() string { return request.filesFrom }

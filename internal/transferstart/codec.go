@@ -10,7 +10,7 @@ import (
 	"github.com/ZhuzhuNo3/transferlanes/internal/throughput"
 )
 
-const wireVersion = byte(5)
+const wireVersion = byte(6)
 
 var wireMagic = [4]byte{'W', 'T', 'R', 'Q'}
 
@@ -18,7 +18,8 @@ const (
 	automaticFlag = byte(1)
 	pipesFlag     = byte(2)
 	symlinkFlag   = byte(4)
-	knownFlags    = automaticFlag | pipesFlag | symlinkFlag
+	manifestFlag  = byte(8)
+	knownFlags    = manifestFlag | automaticFlag | pipesFlag | symlinkFlag
 	fixedBytes    = 4 + 1 + 1 + 2 + 2 + 8 + 1 + 1 + 2
 )
 
@@ -27,42 +28,14 @@ func EncodedSize(request Request) (int, error) {
 	return checkedSize(request)
 }
 
-// Encode serializes one canonical V5 transfer start request.
+// Encode serializes one canonical V6 transfer start request.
 func Encode(request Request) ([]byte, error) {
 	size, err := checkedSize(request)
 	if err != nil {
 		return nil, err
 	}
 	payload := make([]byte, 0, size)
-	payload = append(payload, wireMagic[:]...)
-	flags := byte(0)
-	if request.AutomaticWeight() {
-		flags |= automaticFlag
-	}
-	if request.commandIO.IsPipes() {
-		flags |= pipesFlag
-	}
-	if request.followSymlinks {
-		flags |= symlinkFlag
-	}
-	payload = append(payload, wireVersion, flags)
-	terminal, _ := request.commandIO.PTYSize()
-	columns, rows := terminal.Values()
-	payload = binary.BigEndian.AppendUint16(payload, columns)
-	payload = binary.BigEndian.AppendUint16(payload, rows)
-	duration := time.Duration(0)
-	if request.AutomaticWeight() {
-		duration = request.settings.Duration()
-	}
-	payload = binary.BigEndian.AppendUint64(payload, uint64(duration))
-	payload = append(payload, byte(request.networkCount()), byte(len(request.dns)))
-	payload = binary.BigEndian.AppendUint16(payload, uint16(len(request.childArgv)))
-	payload = appendText(payload, request.sourceLabel)
-	endpoint := ""
-	if request.AutomaticWeight() {
-		endpoint = request.settings.Endpoint()
-	}
-	payload = appendText(payload, endpoint)
+	payload = request.appendHeader(payload)
 	for _, network := range request.manual {
 		payload = appendText(payload, network.localIP.String())
 		payload = binary.BigEndian.AppendUint64(payload, network.weight)
@@ -80,6 +53,49 @@ func Encode(request Request) ([]byte, error) {
 		return nil, errors.New("transfer start encoded size mismatch")
 	}
 	return payload, nil
+}
+
+func (request Request) flags() byte {
+	flags := byte(0)
+	if request.AutomaticWeight() {
+		flags |= automaticFlag
+	}
+	if request.commandIO.IsPipes() {
+		flags |= pipesFlag
+	}
+	if request.followSymlinks {
+		flags |= symlinkFlag
+	}
+	if request.filesFrom != "" {
+		flags |= manifestFlag
+	}
+	return flags
+}
+
+func (request Request) appendHeader(payload []byte) []byte {
+	payload = append(payload, wireMagic[:]...)
+	payload = append(payload, wireVersion, request.flags())
+	terminal, _ := request.commandIO.PTYSize()
+	columns, rows := terminal.Values()
+	payload = binary.BigEndian.AppendUint16(payload, columns)
+	payload = binary.BigEndian.AppendUint16(payload, rows)
+	duration := time.Duration(0)
+	if request.AutomaticWeight() {
+		duration = request.settings.Duration()
+	}
+	payload = binary.BigEndian.AppendUint64(payload, uint64(duration))
+	payload = append(payload, byte(request.networkCount()), byte(len(request.dns)))
+	payload = binary.BigEndian.AppendUint16(payload, uint16(len(request.childArgv)))
+	payload = appendText(payload, request.sourceLabel)
+	if request.filesFrom != "" {
+		payload = appendText(payload, request.filesFrom)
+	}
+	endpoint := ""
+	if request.AutomaticWeight() {
+		endpoint = request.settings.Endpoint()
+	}
+	payload = appendText(payload, endpoint)
+	return payload
 }
 
 // Decode rejects every non-canonical or unsupported transfer start payload.
@@ -108,6 +124,14 @@ func Decode(payload []byte) (Request, error) {
 	if reader.remaining() != 0 {
 		return Request{}, errors.New("transfer start request has trailing bytes")
 	}
+	request, err := header.request(dns, argv)
+	if err != nil {
+		return Request{}, err
+	}
+	return request.WithFilesFrom(header.filesFrom), nil
+}
+
+func (header decodedHeader) request(dns []netip.Addr, argv []string) (Request, error) {
 	if header.automatic {
 		settings, settingsErr := throughput.NewSettings(header.endpoint, header.duration)
 		if settingsErr != nil {
@@ -124,6 +148,7 @@ func Decode(payload []byte) (Request, error) {
 }
 
 type decodedHeader struct {
+	filesFrom         string
 	source            string
 	endpoint          string
 	duration          time.Duration
@@ -138,17 +163,9 @@ type decodedHeader struct {
 }
 
 func decodeHeader(reader *wireReader) (decodedHeader, error) {
-	magic, err := reader.take(len(wireMagic))
-	if err != nil || string(magic) != string(wireMagic[:]) {
-		return decodedHeader{}, errors.New("transfer start request magic is invalid")
-	}
-	version, err := reader.byte()
-	if err != nil || version != wireVersion {
-		return decodedHeader{}, errors.New("transfer start request version is invalid")
-	}
-	flags, err := reader.byte()
-	if err != nil || flags&^knownFlags != 0 {
-		return decodedHeader{}, errors.New("transfer start request flags are invalid")
+	flags, err := reader.flags()
+	if err != nil {
+		return decodedHeader{}, err
 	}
 	columns, columnsErr := reader.uint16()
 	rows, rowsErr := reader.uint16()
@@ -163,23 +180,59 @@ func decodeHeader(reader *wireReader) (decodedHeader, error) {
 		return decodedHeader{}, errors.New("transfer start request counts or duration are invalid")
 	}
 	source, sourceErr := reader.text()
+	filesFrom, manifestErr := reader.manifest(flags)
 	endpoint, endpointErr := reader.text()
-	if err := errors.Join(sourceErr, endpointErr); err != nil {
+	if err := errors.Join(sourceErr, manifestErr, endpointErr); err != nil {
 		return decodedHeader{}, err
 	}
+	commandIO, err := decodeCommandIO(flags, columns, rows)
+	if err != nil {
+		return decodedHeader{}, err
+	}
+	return decodedHeader{filesFrom: filesFrom, source: source, endpoint: endpoint, duration: time.Duration(durationValue),
+		networks: int(networks), dns: int(dns), argv: int(argv), automatic: flags&automaticFlag != 0,
+		followSymlinks: flags&symlinkFlag != 0, commandIO: commandIO}, nil
+}
+
+func (reader *wireReader) flags() (byte, error) {
+	magic, err := reader.take(len(wireMagic))
+	if err != nil || string(magic) != string(wireMagic[:]) {
+		return 0, errors.New("transfer start request magic is invalid")
+	}
+	version, err := reader.byte()
+	if err != nil || version != wireVersion {
+		return 0, errors.New("transfer start request version is invalid")
+	}
+	flags, err := reader.byte()
+	if err != nil || flags&^knownFlags != 0 {
+		return 0, errors.New("transfer start request flags are invalid")
+	}
+	return flags, nil
+}
+
+func (reader *wireReader) manifest(flags byte) (string, error) {
+	if flags&manifestFlag == 0 {
+		return "", nil
+	}
+	path, err := reader.text()
+	if err != nil || !validText(path, true) {
+		return "", invalidField("files-from", err)
+	}
+	return path, nil
+}
+
+func decodeCommandIO(flags byte, columns, rows uint16) (CommandIO, error) {
 	commandIO := Pipes()
 	if flags&pipesFlag == 0 {
 		var ioErr error
 		commandIO, ioErr = NewPTY(int(columns), int(rows))
 		if ioErr != nil {
-			return decodedHeader{}, invalidField("PTY size", ioErr)
+			return CommandIO{}, invalidField("PTY size", ioErr)
 		}
 	} else if columns != 0 || rows != 0 {
-		return decodedHeader{}, errors.New("pipes transfer start contains a terminal size")
+		return CommandIO{}, errors.New("pipes transfer start contains a terminal size")
 	}
-	return decodedHeader{source: source, endpoint: endpoint, duration: time.Duration(durationValue),
-		networks: int(networks), dns: int(dns), argv: int(argv), automatic: flags&automaticFlag != 0,
-		followSymlinks: flags&symlinkFlag != 0, commandIO: commandIO}, nil
+	return commandIO, nil
 }
 
 func decodeManualNetworks(reader *wireReader, count int) ([]ManualNetwork, error) {
@@ -234,6 +287,9 @@ func checkedSize(request Request) (int, error) {
 		return 0, err
 	}
 	size := fixedBytes
+	if request.filesFrom != "" {
+		size += 2 + len(request.filesFrom)
+	}
 	texts := []string{request.sourceLabel, ""}
 	if request.AutomaticWeight() {
 		texts[1] = request.settings.Endpoint()

@@ -84,6 +84,7 @@ func NewNetworkArgument(localIP netip.Addr, normalizedWeight uint64,
 
 // Request is one immutable, fully parsed run intent.
 type Request struct {
+	filesFrom      string
 	sourcePath     string
 	networks       NetworkSelections
 	dns            []netip.Addr
@@ -246,3 +247,10 @@ func (request Request) ChildArgv() []string     { return cloneText(request.child
 func (request Request) LogDirectory() string    { return strings.Clone(request.logDirectory) }
 func (request Request) Display() DisplayOptions { return request.display }
 func (request Request) FollowSymlinks() bool    { return request.followSymlinks }
+
+// WithFilesFrom returns a copy with the optional source manifest path.
+func (request Request) WithFilesFrom(path string) Request {
+	request.filesFrom = path
+	return request
+}
+func (request Request) FilesFrom() string { return request.filesFrom }

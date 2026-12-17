@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,5 +109,22 @@ func newPreflightTransferDirectory(t *testing.T, egresses egressResolver, networ
 	return &isolatedTransferDirectory{
 		TransferDirectory: newTransferDirectory(roots, egresses, networks, resolvers, weights, views, commands, cleanup),
 		roots:             roots, authority: authority, resolvers: resolvers, views: views,
+	}
+}
+
+func TestInvalidManifestStopsBeforeNetwork(t *testing.T) {
+	source := sourceTree(t)
+	list := filepath.Join(t.TempDir(), "list")
+	if err := os.WriteFile(list, []byte(".\nmissing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	networks := &observedHostNetworkOwner{}
+	commands := &observedCommandGroupStarter{}
+	directory := newPreflightTransferDirectory(t, &observedEgressResolver{}, networks, &observedWeightMeasurer{}, commands, time.Second)
+	request := validAutomaticRequest(t, source).WithFilesFrom(list)
+	result := runTransfer(t, directory.TransferDirectory, t.Context(), source, request)
+	_, started := result.RunID()
+	if result.RunError() == nil || !strings.Contains(result.RunError().Error(), "list:2") || started || networks.opened != 0 || commands.started != 0 {
+		t.Fatalf("invalid manifest: %+v", result)
 	}
 }

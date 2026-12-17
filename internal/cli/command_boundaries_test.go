@@ -106,3 +106,24 @@ func TestOptionValueIsNotParsedAsInformationFlag(t *testing.T) {
 		t.Fatal("an option value equal to --help was treated as a help flag")
 	}
 }
+
+func TestRunFilesFrom(t *testing.T) {
+	base := []string{"run", "--source", "/src", "--network", "192.0.2.1"}
+	for _, args := range [][]string{{"--files-from", " file list "}, {"--files-from", "/absolute"}} {
+		parsed, err := Parse(append(append(slices.Clone(base), args...), "copy", "{}", "--files-from"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := parsed.(Run).Request().FilesFrom(); got != args[1] {
+			t.Fatal(got)
+		}
+		if got := parsed.(Run).Request().ChildArgv(); !slices.Equal(got, []string{"copy", "{}", "--files-from"}) {
+			t.Fatal(got)
+		}
+	}
+	for _, args := range [][]string{{"--files-from", ""}, {"--files-from", "x", "--files-from", "y"}, {"--files-from", "a\x00b"}, {"--files-from"}} {
+		if _, err := Parse(append(append(slices.Clone(base), args...), "--", "copy", "{}")); err == nil {
+			t.Fatal(args)
+		}
+	}
+}

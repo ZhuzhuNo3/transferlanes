@@ -94,66 +94,63 @@ func parseRun(argv []string) (Result, error) {
 		return Help{page: RunHelpPage}, nil
 	}
 	options := runOptions{argv: child}
-	for index := 0; index < len(optionArgs); index++ {
-		name := optionArgs[index]
-		switch name {
-		case "--auto-weight":
-			if options.auto {
-				return nil, duplicateOption(name)
-			}
-			options.auto = true
-		case "--no-tui":
-			if options.noTUI {
-				return nil, duplicateOption(name)
-			}
-			options.noTUI = true
-		case "--mouse":
-			if options.mouse {
-				return nil, duplicateOption(name)
-			}
-			options.mouse = true
-		case "--follow-symlinks":
-			if options.followSymlinks {
-				return nil, duplicateOption(name)
-			}
-			options.followSymlinks = true
-		case "--source", "--network", "--measure-url", "--measure-duration", "--dns", "--log-dir":
-			value, next, valueErr := optionValue(optionArgs, index, name)
-			if valueErr != nil {
-				return nil, valueErr
-			}
-			index = next
-			switch name {
-			case "--source":
-				if options.sourceSet {
-					return nil, duplicateOption(name)
-				}
-				options.source, options.sourceSet = value, true
-			case "--network":
-				options.networks = append(options.networks, value)
-			case "--measure-url":
-				if options.measureURLSet {
-					return nil, duplicateOption(name)
-				}
-				options.measureURL, options.measureURLSet = value, true
-			case "--measure-duration":
-				if options.durationSet {
-					return nil, duplicateOption(name)
-				}
-				options.duration, options.durationSet = value, true
-			case "--dns":
-				options.dns = append(options.dns, value)
-			case "--log-dir":
-				if options.logDirSet {
-					return nil, duplicateOption(name)
-				}
-				options.logDir, options.logDirSet = value, true
-			}
-		default:
-			return nil, usageErrorf("unknown run option %s", name)
+	seen := make(map[string]bool)
+	for len(optionArgs) > 0 {
+		name := optionArgs[0]
+		if seen[name] && name != "--network" && name != "--dns" {
+			return nil, duplicateOption(name)
 		}
+		seen[name] = true
+		arity, _ := runOptionArity(name)
+		if arity == 0 {
+			options.setFlag(name)
+		} else if err := options.setValue(name, optionArgs[1]); err != nil {
+			return nil, err
+		}
+		optionArgs = optionArgs[1+arity:]
 	}
 	return buildRun(options)
+}
+
+func (options *runOptions) setFlag(name string) {
+	switch name {
+	case "--auto-weight":
+		options.auto = true
+	case "--no-tui":
+		options.noTUI = true
+	case "--mouse":
+		options.mouse = true
+	case "--follow-symlinks":
+		options.followSymlinks = true
+	}
+}
+
+func (options *runOptions) setValue(name, value string) error {
+	switch name {
+	case "--files-from":
+		return options.setFilesFrom(value)
+	case "--source":
+		options.source, options.sourceSet = value, true
+	case "--network":
+		options.networks = append(options.networks, value)
+	case "--measure-url":
+		options.measureURL, options.measureURLSet = value, true
+	case "--measure-duration":
+		options.duration, options.durationSet = value, true
+	case "--dns":
+		options.dns = append(options.dns, value)
+	case "--log-dir":
+		options.logDir, options.logDirSet = value, true
+	}
+	return nil
+}
+
+func (options *runOptions) setFilesFrom(path string) error {
+	if path == "" || strings.IndexByte(path, 0) >= 0 {
+		return usageErrorf("--files-from requires a nonempty path without NUL")
+	}
+	options.filesFrom = path
+	return nil
 }
 
 func splitRunCommand(argv []string) ([]string, []string, bool, error) {
@@ -184,7 +181,7 @@ func runOptionArity(name string) (int, bool) {
 	switch name {
 	case "--auto-weight", "--no-tui", "--mouse", "--follow-symlinks":
 		return 0, true
-	case "--source", "--network", "--measure-url", "--measure-duration", "--dns", "--log-dir":
+	case "--files-from", "--source", "--network", "--measure-url", "--measure-duration", "--dns", "--log-dir":
 		return 1, true
 	default:
 		return 0, false

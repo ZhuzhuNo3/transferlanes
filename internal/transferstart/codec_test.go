@@ -10,7 +10,7 @@ import (
 	"github.com/ZhuzhuNo3/transferlanes/internal/throughput"
 )
 
-func TestV5CanonicalModeRecordsDoNotEncodeDerivedTransferNumbers(t *testing.T) {
+func TestV6CanonicalModeRecordsDoNotEncodeDerivedTransferNumbers(t *testing.T) {
 	settings, err := throughput.NewSettings("https://m.example/u", time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -21,9 +21,9 @@ func TestV5CanonicalModeRecordsDoNotEncodeDerivedTransferNumbers(t *testing.T) {
 		want    string
 	}{
 		{name: "manual", request: mustManualRequest(t, Pipes(), true),
-			want: "5754525105060000000000000000000000000201000300022f73000000093139322e302e322e31000000000000000300093139322e302e322e3200000000000000020007312e312e312e3100016300027b7d000278ff"},
+			want: "5754525106060000000000000000000000000201000300022f73000000093139322e302e322e31000000000000000300093139322e302e322e3200000000000000020007312e312e312e3100016300027b7d000278ff"},
 		{name: "automatic", request: mustAutomaticRequest(t, Pipes(), settings),
-			want: "57545251050300000000000000003b9aca000200000200022f73001368747470733a2f2f6d2e6578616d706c652f7500093139322e302e322e3100093139322e302e322e3200016300027b7d"},
+			want: "57545251060300000000000000003b9aca000200000200022f73001368747470733a2f2f6d2e6578616d706c652f7500093139322e302e322e3100093139322e302e322e3200016300027b7d"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -38,7 +38,7 @@ func TestV5CanonicalModeRecordsDoNotEncodeDerivedTransferNumbers(t *testing.T) {
 	}
 }
 
-func TestV5RoundTripPreservesManualAutomaticPipesPTYAndOpaqueArgv(t *testing.T) {
+func TestV6RoundTripPreservesManualAutomaticPipesPTYAndOpaqueArgv(t *testing.T) {
 	settings, err := throughput.NewSettings("https://m.example/u", time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +53,9 @@ func TestV5RoundTripPreservesManualAutomaticPipesPTYAndOpaqueArgv(t *testing.T) 
 		mustAutomaticRequest(t, Pipes(), settings),
 		mustAutomaticRequest(t, pty, settings),
 	}
+	for _, r := range requests {
+		requests = append(requests, r.WithFilesFrom(" file list "))
+	}
 	for _, request := range requests {
 		payload, err := Encode(request)
 		if err != nil {
@@ -62,7 +65,7 @@ func TestV5RoundTripPreservesManualAutomaticPipesPTYAndOpaqueArgv(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if decoded.SourceLabel() != request.SourceLabel() || decoded.AutomaticWeight() != request.AutomaticWeight() ||
+		if decoded.FilesFrom() != request.FilesFrom() || decoded.SourceLabel() != request.SourceLabel() || decoded.AutomaticWeight() != request.AutomaticWeight() ||
 			decoded.FollowSymlinks() != request.FollowSymlinks() || decoded.CommandIO() != request.CommandIO() ||
 			!slices.Equal(decoded.ManualNetworks(), request.ManualNetworks()) ||
 			!slices.Equal(decoded.AutomaticNetworks(), request.AutomaticNetworks()) ||
@@ -72,19 +75,20 @@ func TestV5RoundTripPreservesManualAutomaticPipesPTYAndOpaqueArgv(t *testing.T) 
 	}
 }
 
-func TestDecodeRejectsV4UnknownFlagsTruncationTrailingCountsAndContradictoryIO(t *testing.T) {
+func TestDecodeRejectsV5UnknownFlagsTruncationTrailingCountsAndContradictoryIO(t *testing.T) {
 	payload, err := Encode(mustManualRequest(t, Pipes(), false))
 	if err != nil {
 		t.Fatal(err)
 	}
 	mutations := map[string][]byte{
-		"truncated":     append([]byte(nil), payload[:len(payload)-1]...),
-		"trailing":      append(append([]byte(nil), payload...), 0),
-		"bad magic":     append([]byte("BAD!"), payload[4:]...),
-		"old V4":        mutateByte(payload, 4, 4),
-		"unknown flags": mutateByte(payload, 5, payload[5]|0x80),
-		"zero networks": mutateByte(payload, 18, 0),
-		"zero argv":     mutateByte(payload, 21, 0),
+		"truncated":      append([]byte(nil), payload[:len(payload)-1]...),
+		"trailing":       append(append([]byte(nil), payload...), 0),
+		"bad magic":      append([]byte("BAD!"), payload[4:]...),
+		"old V5":         mutateByte(payload, 4, 5),
+		"empty manifest": mutateByte(payload, 5, payload[5]|8),
+		"unknown flags":  mutateByte(payload, 5, payload[5]|0x80),
+		"zero networks":  mutateByte(payload, 18, 0),
+		"zero argv":      mutateByte(payload, 21, 0),
 		"pipes with PTY": mutateByte(
 			mutateByte(payload, 6, 1), 7, 1),
 	}

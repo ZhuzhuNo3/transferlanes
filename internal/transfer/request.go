@@ -46,6 +46,7 @@ type selectedNetwork struct {
 
 // Request is the complete immutable intent for one directory transfer.
 type Request struct {
+	filesFrom      string
 	sourceName     string
 	manual         []ManualNetworkSelection
 	automatic      []AutomaticNetworkSelection
@@ -281,3 +282,10 @@ func cloneText(values []string) []string {
 	}
 	return result
 }
+
+// WithFilesFrom returns a copy with the optional source manifest path.
+func (request Request) WithFilesFrom(path string) Request {
+	request.filesFrom = path
+	return request
+}
+func (request Request) FilesFrom() string { return request.filesFrom }

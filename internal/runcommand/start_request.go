@@ -9,6 +9,14 @@ import (
 
 // NewStartRequest converts immutable application intent into the private worker-start value.
 func NewStartRequest(request Request, commandIO transferstart.CommandIO) (transferstart.Request, error) {
+	start, err := networkStartRequest(request, commandIO)
+	if err != nil {
+		return transferstart.Request{}, err
+	}
+	return start.WithFilesFrom(request.FilesFrom()), nil
+}
+
+func networkStartRequest(request Request, commandIO transferstart.CommandIO) (transferstart.Request, error) {
 	networks := request.Networks()
 	if networks.AutomaticWeight() {
 		return transferstart.NewAutomaticRequest(request.SourcePath(), networks.Automatic(),

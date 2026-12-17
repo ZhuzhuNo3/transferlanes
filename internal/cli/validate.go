@@ -91,7 +91,7 @@ func buildRun(options runOptions) (Result, error) {
 	if err != nil {
 		return nil, runRequestUsageError(err, selections, options.dns, settingsError)
 	}
-	return Run{request: request}, nil
+	return Run{request: request.WithFilesFrom(options.filesFrom)}, nil
 }
 
 type parsedNetworkSelection struct {
