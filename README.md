@@ -73,6 +73,39 @@ sudo transferlanes run \
 Files remain whole. Each transfer view preserves the source directory's
 basename and relative hierarchy.
 
+## Selecting and renaming files
+
+Use `run --files-from <file>` to transfer only listed files and directory
+trees. The list path can be absolute or relative to the working directory.
+For example, create a tab-separated list and use it with rsync:
+
+```bash
+printf 'README.md\nimages\tpublic/images\nimages/logo.png\tlogo.png\nreports/2025\t.\n' > upload.tsv
+sudo transferlanes run --source /data/batch --files-from upload.tsv \
+  --network 192.0.2.10 -- rsync --archive {} user@backup.example:/incoming/
+```
+
+The first column is a path under `--source`. The optional second column is
+its complete path under `{}`. An omitted or empty second column preserves the
+original path. The example keeps `README.md`, places the `images` tree under
+`public/images`, uploads its logo a second time as `logo.png`, and puts the
+contents of `reports/2025` directly at the view root. The local files stay
+in place. The transfer command still controls the remote destination.
+
+- Use `.` for the whole source or as a directory's target root. A list
+  inside a selected tree is included like any other file.
+- Use LF or CRLF. Empty lines are skipped. Spaces, `#`, and wildcard
+  characters are literal. Absolute paths and `..` components in either
+  column are invalid.
+- Directory targets merge. Each file mapping counts separately toward
+  transfer size. A file cannot share a target with another file or a
+  directory, even when two rules name the same source.
+- Explicit paths cannot traverse symlinks unless `--follow-symlinks` is set.
+  Explicitly listed special files fail. Recursive scans keep the normal
+  rules below.
+- An empty or invalid list, missing source, conflicting target, or empty
+  transfer selection stops the run before network setup or transfer commands.
+
 ## Networks and weights
 
 External diagnostics run only when explicitly requested:
