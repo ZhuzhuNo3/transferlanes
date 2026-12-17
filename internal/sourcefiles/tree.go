@@ -53,6 +53,7 @@ type SourceFile struct {
 
 // SourceDirectory is one directory in the frozen logical tree.
 type SourceDirectory struct {
+	virtualTime  time.Time
 	relativePath string
 	backing      BackingReference
 	children     []SourceEntry
@@ -176,7 +177,10 @@ func (directory SourceDirectory) Children() iter.Seq[SourceEntry] {
 	}
 }
 func (directory SourceDirectory) ChildCount() int { return len(directory.children) }
-func (directory SourceDirectory) Empty() bool     { return len(directory.children) == 0 }
+
+// VirtualTime is nonzero only for synthetic and merged directories.
+func (directory SourceDirectory) VirtualTime() time.Time { return directory.virtualTime }
+func (directory SourceDirectory) Empty() bool            { return len(directory.children) == 0 }
 
 func (entry SourceEntry) Kind() EntryKind { return entry.kind }
 func (entry SourceEntry) Name() string {
@@ -228,6 +232,7 @@ func newSourceSnapshot(baseName string, identity sourceIdentity, source *sourceC
 	if err != nil {
 		return SourceSnapshot{}, err
 	}
+	summary.emptyDirectories = uint64(len(entries.emptyDirs))
 	contents := &sourceSnapshotContents{baseName: baseName, sourceIdentity: identity, source: source,
 		tree: tree, files: entries.files, emptyDirs: entries.emptyDirs, fileIndex: entries.fileIndex,
 		emptyDirIndex: entries.emptyDirIndex, entryKinds: entries.entryKinds, summary: summary}

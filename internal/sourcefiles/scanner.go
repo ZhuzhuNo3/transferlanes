@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 type sourceScanner struct {
+	manifest       *manifest
 	ctx            context.Context
 	owner          *SourceRoot
 	followSymlinks bool
@@ -20,7 +22,11 @@ type sourceScanner struct {
 }
 
 // Scan captures one frozen logical tree from the exact owned source directory.
-func (root *SourceRoot) Scan(ctx context.Context, followSymlinks bool) (
+func (root *SourceRoot) Scan(ctx context.Context, followSymlinks bool) (SourceSnapshot, error) {
+	return root.scan(ctx, followSymlinks, nil)
+}
+
+func (root *SourceRoot) scan(ctx context.Context, followSymlinks bool, m *manifest) (
 	snapshot SourceSnapshot, resultErr error,
 ) {
 	if ctx == nil {
@@ -35,10 +41,10 @@ func (root *SourceRoot) Scan(ctx context.Context, followSymlinks bool) (
 	}
 	defer func() { resultErr = errors.Join(resultErr, root.finishScan(rootFile)) }()
 
-	scanner := sourceScanner{ctx: ctx, owner: root, followSymlinks: followSymlinks,
+	started := time.Now()
+	scanner := sourceScanner{manifest: m, ctx: ctx, owner: root, followSymlinks: followSymlinks,
 		ancestors: map[sourceIdentity]struct{}{identity: {}}}
-	rootDirectory, err := scanner.scanDirectory(rootFile, "",
-		BackingReference{anchor: 0, relativePath: "."})
+	rootDirectory, err := scanner.scanTree(rootFile, started)
 	if err != nil {
 		return SourceSnapshot{}, err
 	}
@@ -53,6 +59,18 @@ func (root *SourceRoot) Scan(ctx context.Context, followSymlinks bool) (
 	return snapshot, nil
 }
 
+func (scanner *sourceScanner) scanTree(root *os.File, started time.Time) (SourceDirectory, error) {
+	dir, err := scanner.scanDirectory(root, "", BackingReference{relativePath: "."})
+	m := scanner.manifest
+	if m == nil {
+		return dir, err
+	}
+	if err != nil {
+		return SourceDirectory{}, selectionError(m.branches[""], ".", err)
+	}
+	return m.project(scanner.ctx, dir, started)
+}
+
 func (scanner *sourceScanner) scanDirectory(directory *os.File, logicalPath string,
 	backing BackingReference,
 ) (SourceDirectory, error) {
@@ -63,41 +81,82 @@ func (scanner *sourceScanner) scanDirectory(directory *os.File, logicalPath stri
 	if err != nil || before.kind != sourceDirectoryObject {
 		return SourceDirectory{}, errors.Join(fmt.Errorf("source directory %q is not stable", logicalPath), err)
 	}
-	names, err := readSourceNames(directory)
+	names, err := scanner.manifest.names(directory, logicalPath)
 	if err != nil {
 		return SourceDirectory{}, fmt.Errorf("read source directory %q: %w", logicalPath, err)
 	}
 	observed := make(map[string]sourceIdentity, len(names))
+	children, err := scanner.scanChildren(directory, logicalPath, backing, names, observed)
+	if err != nil {
+		return SourceDirectory{}, err
+	}
+	if err := scanner.verifyDirectory(directory, logicalPath, before, observed); err != nil {
+		return SourceDirectory{}, err
+	}
+	return newSourceDirectory(logicalPath, backing, children)
+}
+
+func (scanner *sourceScanner) verifyDirectory(directory *os.File, logicalPath string, before sourceIdentity, observed map[string]sourceIdentity) error {
+	after, err := inspectDescriptor(directory)
+	if err != nil || after != before {
+		return errors.Join(fmt.Errorf("source directory %q changed identity during scan", logicalPath), err)
+	}
+	return scanner.verifySourceNames(directory, logicalPath, observed)
+}
+
+func (scanner *sourceScanner) scanChildren(directory *os.File, logicalPath string, backing BackingReference,
+	names []string, observed map[string]sourceIdentity) ([]SourceEntry, error) {
 	children := make([]SourceEntry, 0, len(names))
 	for _, name := range names {
 		if err := scanner.ctx.Err(); err != nil {
-			return SourceDirectory{}, err
+			return nil, err
 		}
-		identity, err := statSourceAt(directory, name)
+		entry, included, err := scanner.scanChild(directory, logicalPath, name, backing, observed)
 		if err != nil {
-			return SourceDirectory{}, fmt.Errorf("inspect source entry %q: %w", joinRelative(logicalPath, name), err)
-		}
-		observed[name] = identity
-		entry, included, err := scanner.captureEntry(directory, logicalPath, name, identity, backing)
-		if err != nil {
-			return SourceDirectory{}, err
+			return nil, err
 		}
 		if included {
 			children = append(children, entry)
 		}
 	}
-	after, err := inspectDescriptor(directory)
-	if err != nil || after != before {
-		return SourceDirectory{}, errors.Join(fmt.Errorf("source directory %q changed identity during scan", logicalPath), err)
+	return children, nil
+}
+
+func (scanner *sourceScanner) scanChild(dir *os.File, parent, name string, backing BackingReference, observed map[string]sourceIdentity) (SourceEntry, bool, error) {
+	path := joinRelative(parent, name)
+	selected := scanner.manifest.branch(parent, path)
+	identity, err := statSourceAt(dir, name)
+	if err != nil {
+		return SourceEntry{}, false, selectionError(selected, path, fmt.Errorf("inspect source entry %q: %w", path, err))
 	}
-	if err := verifySourceNames(directory, logicalPath, observed); err != nil {
-		return SourceDirectory{}, err
+	observed[name] = identity
+	entry, included, err := scanner.captureEntry(dir, parent, name, identity, backing)
+	if err != nil {
+		return SourceEntry{}, false, selectionError(selected, path, err)
 	}
-	result, err := newSourceDirectory(logicalPath, backing, children)
-	if err == nil && logicalPath != "" && result.Empty() {
-		scanner.summary.emptyDirectories++
+	if selected != nil {
+		if !included {
+			reason := errors.New("special files cannot be transferred")
+			if identity.kind == sourceSymlinkObject && !scanner.followSymlinks {
+				reason = errors.New("symlink requires --follow-symlinks")
+			}
+			return SourceEntry{}, false, selectionError(selected, path, reason)
+		}
+		selected.entry = entry
 	}
-	return result, err
+	return entry, included, nil
+}
+
+type locatedError struct{ error }
+
+func (e locatedError) Unwrap() error { return e.error }
+
+func selectionError(b *selection, path string, err error) error {
+	var located locatedError
+	if b != nil && b.location != "" && !errors.As(err, &located) {
+		return locatedError{fmt.Errorf("%s: source %q: %w", b.location, path, err)}
+	}
+	return err
 }
 
 func (scanner *sourceScanner) captureEntry(parent *os.File, parentLogical, name string,
@@ -164,8 +223,8 @@ func (scanner *sourceScanner) captureRegularFile(parent *os.File, name, logicalP
 	return fileEntry(captured), err == nil, err
 }
 
-func verifySourceNames(directory *os.File, relative string, observed map[string]sourceIdentity) error {
-	names, err := readSourceNames(directory)
+func (scanner *sourceScanner) verifySourceNames(directory *os.File, relative string, observed map[string]sourceIdentity) error {
+	names, err := scanner.manifest.names(directory, relative)
 	if err != nil {
 		return err
 	}
