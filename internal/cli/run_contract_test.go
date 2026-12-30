@@ -477,3 +477,24 @@ func TestRejectsLegacyPublicEntrypoints(t *testing.T) {
 		}
 	}
 }
+
+func TestRunSourceTrailingSlashes(t *testing.T) {
+	parse := func(source string) (Result, error) {
+		return Parse([]string{"run", "--source", source, "--network", "192.0.2.1", "copy", "{}"})
+	}
+	for _, source := range []string{"/data/batch", "/data/batch/", "/data/batch///"} {
+		result, err := parse(source)
+		if err != nil {
+			t.Errorf("--source %q: %v", source, err)
+			continue
+		}
+		if got := result.(Run).Request().SourcePath(); got != "/data/batch" {
+			t.Errorf("--source %q produced %q", source, got)
+		}
+	}
+	for _, source := range []string{"/", "///", "relative/", "/data//batch/", "/data/../batch/"} {
+		if _, err := parse(source); err == nil {
+			t.Errorf("accepted invalid --source %q", source)
+		}
+	}
+}

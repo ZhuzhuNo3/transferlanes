@@ -130,7 +130,7 @@ func (options *runOptions) setValue(name, value string) error {
 	case "--files-from":
 		return options.setFilesFrom(value)
 	case "--source":
-		options.source, options.sourceSet = value, true
+		options.source, options.sourceSet = strings.TrimRight(value, "/"), true
 	case "--network":
 		options.networks = append(options.networks, value)
 	case "--measure-url":
