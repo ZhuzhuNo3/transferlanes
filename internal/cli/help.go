@@ -105,9 +105,9 @@ Run requires Linux and effective root.
 
 Source:
   --source <directory>
-      Required normalized absolute source other than /. The final path
-      component must be a real directory, not a symlink; ancestor components
-      may be symlinks.
+      Required normalized absolute source other than /. Trailing slashes
+      are ignored. The final component must be a real directory. Only
+      ancestor components may be symlinks.
   --files-from <file>
       Select only listed files and directory trees. Resolve the list from
       the caller's working directory. Each line is a source-relative path
