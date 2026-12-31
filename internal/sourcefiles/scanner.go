@@ -5,15 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type sourceScanner struct {
 	manifest       *manifest
+	inWorker       bool
 	ctx            context.Context
 	owner          *SourceRoot
 	followSymlinks bool
@@ -106,30 +110,36 @@ func (scanner *sourceScanner) verifyDirectory(directory *os.File, logicalPath st
 
 func (scanner *sourceScanner) scanChildren(directory *os.File, logicalPath string, backing BackingReference,
 	names []string, observed map[string]sourceIdentity) ([]SourceEntry, error) {
-	children := make([]SourceEntry, 0, len(names))
-	for _, name := range names {
-		if err := scanner.ctx.Err(); err != nil {
-			return nil, err
-		}
-		entry, included, err := scanner.scanChild(directory, logicalPath, name, backing, observed)
-		if err != nil {
-			return nil, err
-		}
+	children := make([]SourceEntry, len(names))
+	identities := make([]sourceIdentity, len(names))
+	err := scanner.forNames(logicalPath, names, func(worker *sourceScanner, i int) error {
+		entry, included, err := worker.scanChild(directory, logicalPath, names[i], backing, &identities[i])
 		if included {
-			children = append(children, entry)
+			children[i] = entry
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	kept := children[:0]
+	for i, entry := range children {
+		observed[names[i]] = identities[i]
+		if entry.file != nil || entry.directory != nil {
+			kept = append(kept, entry)
 		}
 	}
-	return children, nil
+	return kept, nil
 }
 
-func (scanner *sourceScanner) scanChild(dir *os.File, parent, name string, backing BackingReference, observed map[string]sourceIdentity) (SourceEntry, bool, error) {
+func (scanner *sourceScanner) scanChild(dir *os.File, parent, name string, backing BackingReference, observed *sourceIdentity) (SourceEntry, bool, error) {
 	path := joinRelative(parent, name)
 	selected := scanner.manifest.branch(parent, path)
 	identity, err := statSourceAt(dir, name)
 	if err != nil {
 		return SourceEntry{}, false, selectionError(selected, path, fmt.Errorf("inspect source entry %q: %w", path, err))
 	}
-	observed[name] = identity
+	*observed = identity
 	entry, included, err := scanner.captureEntry(dir, parent, name, identity, backing)
 	if err != nil {
 		return SourceEntry{}, false, selectionError(selected, path, err)
@@ -200,7 +210,7 @@ func (scanner *sourceScanner) captureDirectory(parent *os.File, name, logicalPat
 	scanner.ancestors[opened] = struct{}{}
 	defer delete(scanner.ancestors, opened)
 	directoryBacking := BackingReference{anchor: parentBacking.anchor,
-		relativePath: joinBacking(parentBacking.relativePath, name)}
+		relativePath: joinRelative(parentBacking.relativePath, name)}
 	captured, err := scanner.scanDirectory(directory, logicalPath, directoryBacking)
 	return directoryEntry(captured), err == nil, err
 }
@@ -219,7 +229,7 @@ func (scanner *sourceScanner) captureRegularFile(parent *os.File, name, logicalP
 			errors.Join(fmt.Errorf("source file %q changed while opening", logicalPath), err)
 	}
 	captured, err := newSourceFile(logicalPath, size, BackingReference{
-		anchor: parentBacking.anchor, relativePath: joinBacking(parentBacking.relativePath, name)})
+		anchor: parentBacking.anchor, relativePath: joinRelative(parentBacking.relativePath, name)})
 	return fileEntry(captured), err == nil, err
 }
 
@@ -231,7 +241,8 @@ func (scanner *sourceScanner) verifySourceNames(directory *os.File, relative str
 	if len(names) != len(observed) {
 		return fmt.Errorf("source directory %q changed entries during scan", relative)
 	}
-	for _, name := range names {
+	return scanner.forNames(relative, names, func(_ *sourceScanner, i int) error {
+		name := names[i]
 		identity, exists := observed[name]
 		if !exists {
 			return fmt.Errorf("source directory %q gained entry %q during scan", relative, name)
@@ -240,8 +251,8 @@ func (scanner *sourceScanner) verifySourceNames(directory *os.File, relative str
 		if err != nil || current != identity {
 			return errors.Join(fmt.Errorf("source entry %q changed during scan", joinRelative(relative, name)), err)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func readSourceNames(directory *os.File) ([]string, error) {
@@ -259,14 +270,7 @@ func readSourceNames(directory *os.File) ([]string, error) {
 }
 
 func joinRelative(parent, name string) string {
-	if parent == "" {
-		return name
-	}
-	return filepath.Join(parent, name)
-}
-
-func joinBacking(parent, name string) string {
-	if parent == "." {
+	if parent == "" || parent == "." {
 		return name
 	}
 	return filepath.Join(parent, name)
@@ -274,4 +278,72 @@ func joinBacking(parent, name string) string {
 
 func splitRelative(path string) []string {
 	return strings.Split(path, string(filepath.Separator))
+}
+
+const manifestWorkers = 8
+
+// Only split explicitly selected siblings. Their manifest branches are
+// disjoint. Keep symlink anchor allocation serial and never nest pools.
+func (scanner *sourceScanner) parallelNames(path string, count int) bool {
+	if scanner.manifest == nil || scanner.followSymlinks || scanner.inWorker || count < manifestWorkers {
+		return false
+	}
+	branch := scanner.manifest.branches[path]
+	return branch != nil && !branch.recursive
+}
+
+type nameVisit func(*sourceScanner, int) error
+
+func (scanner *sourceScanner) forNames(path string, names []string, visit nameVisit) error {
+	if scanner.parallelNames(path, len(names)) {
+		return scanner.parallelVisit(len(names), visit)
+	}
+	for i := range names {
+		if err := scanner.ctx.Err(); err != nil {
+			return err
+		}
+		if err := visit(scanner, i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (scanner *sourceScanner) parallelVisit(count int, visit nameVisit) error {
+	var wg sync.WaitGroup
+	var workers [manifestWorkers]sourceScanner
+	var next atomic.Int64
+	failures := make([]error, count)
+	for k := range workers {
+		w := &workers[k]
+		*w = *scanner
+		w.inWorker = true
+		w.ancestors = maps.Clone(scanner.ancestors)
+		w.summary = SourceSummary{}
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= count || w.ctx.Err() != nil {
+					return
+				}
+				if err := visit(w, i); err != nil {
+					failures[i] = err
+					// All earlier indices have already been claimed. Stop assigning new ones.
+					next.Store(int64(count))
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, err := range failures {
+		if err != nil {
+			return err
+		}
+	}
+	for _, w := range workers {
+		scanner.summary.ignoredSpecialFiles += w.summary.ignoredSpecialFiles
+		scanner.summary.ignoredSymlinks += w.summary.ignoredSymlinks
+	}
+	return scanner.ctx.Err()
 }

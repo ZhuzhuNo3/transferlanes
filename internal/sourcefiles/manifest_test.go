@@ -220,3 +220,72 @@ func TestManifestConflictAtDiagnosticLimit(t *testing.T) {
 		t.Fatalf("target unnecessarily abbreviated: %v", err)
 	}
 }
+
+func TestWideManifestBranches(t *testing.T) {
+	dir := t.TempDir()
+	var list strings.Builder
+	var want []string
+	for _, name := range strings.Split("abcdefghijklmnopqrst", "") {
+		mustWrite(t, dir+"/"+name+"/file", "data")
+		mustSymlink(t, "missing", dir+"/"+name+"/skip")
+		list.WriteString(name + "\tview/" + name + "\n")
+		want = append(want, "view/"+name+"/file")
+	}
+	_, s, err := scanList(t, dir, list.String(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(filePaths(s), want) || s.Summary().IgnoredSymlinks() != uint64(len(want)) {
+		t.Fatal(filePaths(s), s.Summary())
+	}
+	_, _, err = scanList(t, dir, list.String()+"z\n0\n", false)
+	if err == nil || !strings.Contains(err.Error(), "upload.tsv:22 ") {
+		t.Fatal(err)
+	}
+}
+
+// A slow first lookup must not leave later siblings queued behind it
+// while other workers are idle.
+func TestManifestSlowSibling(t *testing.T) {
+	names := strings.Split("abcdefghijklmnopq", "")
+	scanner := sourceScanner{ctx: context.Background(), manifest: &manifest{branches: map[string]*selection{"": {}}}}
+	done := make(chan struct{})
+	err := scanner.forNames("", names, func(_ *sourceScanner, i int) error {
+		switch i {
+		case 0:
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Error("last sibling blocked by first lookup")
+			}
+		case len(names) - 1:
+			close(done)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManifestWorkerScope(t *testing.T) {
+	m := &manifest{branches: map[string]*selection{"": {}, "dir": {recursive: true}}}
+	s := sourceScanner{ctx: context.Background(), manifest: m}
+	if s.parallelNames("dir", 8) || s.parallelNames("missing", 8) || s.parallelNames("", 7) || !s.parallelNames("", 8) {
+		t.Fatal("unexpected parallel scan scope")
+	}
+	s.followSymlinks = true
+	if s.parallelNames("", 8) {
+		t.Fatal("parallel symlink scan")
+	}
+	s.followSymlinks = false
+	err := s.forNames("", make([]string, 8), func(w *sourceScanner, i int) error {
+		if w.parallelNames("", 8) {
+			t.Error("nested worker pool")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
